@@ -519,47 +519,45 @@ async function handleCallPush(
   );
 
   if (!call) return json({ error: "Call not found." }, 404);
+  const participants = stringArrayField(call, "participants");
+  const pendingUids = stringArrayField(call, "pendingUids");
+  const callStatus = stringField(call, "status");
   if (
-    stringField(call, "callerUid") !== callerUid ||
-    stringField(call, "status") !== "ringing"
+    !participants.includes(callerUid) ||
+    (callStatus !== "ringing" && callStatus !== "accepted") ||
+    pendingUids.length === 0
   ) {
     return json({ error: "Call is not eligible for notification." }, 403);
   }
 
-  const calleeUid = stringField(call, "calleeUid");
-  if (!calleeUid) return json({ error: "Invalid call recipient." }, 400);
-
-  const dispatchKey = "call_" + (await sha256Hex(body.callId));
+  // A new pending-participant set gets its own dispatch key, so adding people
+  // to an existing group call can send fresh invitations without duplicating
+  // notifications to an unchanged set.
+  const dispatchKey = "call_" + (await sha256Hex(
+    body.callId + ":" + [...pendingUids].sort().join(",")
+  ));
   const dispatch = await claimDispatch(accessToken, dispatchKey);
   if (!dispatch.claimed) return json({ ok: true, duplicate: true });
 
   try {
-    const blocked = await getFirestoreDocument(
+    const callerName =
+      stringField(call, "callerName") || "Khahish user";
+    const isVideo = stringField(call, "callType") === "video";
+    const isGroup = participants.length > 2;
+    const result = await sendToRecipients(
       accessToken,
-      "users/" +
-        encodeURIComponent(calleeUid) +
-        "/blocked/" +
-        encodeURIComponent(callerUid)
+      callerUid,
+      pendingUids,
+      {
+        title: callerName,
+        body: isGroup
+          ? (isVideo ? "Incoming group video call" : "Incoming group voice call")
+          : (isVideo ? "Incoming video call" : "Incoming voice call"),
+        type: "call",
+        callId: body.callId,
+        notificationId: body.callId
+      }
     );
-
-    let result = { attempted: 0, sent: 0 };
-    if (!blocked) {
-      const callerName =
-        stringField(call, "callerName") || "Khahish user";
-      const isVideo = stringField(call, "callType") === "video";
-      result = await sendToRecipients(
-        accessToken,
-        callerUid,
-        [calleeUid],
-        {
-          title: callerName,
-          body: isVideo ? "Incoming video call" : "Incoming voice call",
-          type: "call",
-          callId: body.callId,
-          notificationId: body.callId
-        }
-      );
-    }
 
     await updateDispatch(
       accessToken,
@@ -627,12 +625,11 @@ export default {
 
         if (!call) return json({ error: "Call not found." }, 404);
 
-        const callerUid = stringField(call, "callerUid");
-        const calleeUid = stringField(call, "calleeUid");
+        const participants = stringArrayField(call, "participants");
         const callStatus = stringField(call, "status");
         const storedChannel = stringField(call, "channelName");
 
-        if (uid !== callerUid && uid !== calleeUid) {
+        if (!participants.includes(uid)) {
           return json({ error: "You are not a participant in this call." }, 403);
         }
         if (callStatus !== "ringing" && callStatus !== "accepted") {
